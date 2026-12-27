@@ -70,13 +70,15 @@ def predict_sliced(
     threshold: float = 0.50,
     tile_size: int = TILE_SIZE,
     overlap: int = OVERLAP,
-    edge_margin: int = 4,
-    iou_thresh: float = 0.50,
-    ios_thresh: float = 0.80,
-    edge_iou: float = 0.35,
-    edge_ios: float = 0.60,
+    edge_margin: int = 8,
+    iou_thresh: float = 0.35,
+    ios_thresh: float = 0.55,
+    edge_iou: float = 0.15,
+    edge_ios: float = 0.30,
+    min_side_ratio: float = 0.014,  # 4K 圖約 54 px，過濾碎石／極小反光點；若飛更高可調小到 0.010
 ):
     w, h = image.size
+    min_side_px = max(w, h) * min_side_ratio
     step = tile_size - overlap
     xs = sorted(set(list(range(0, max(1, w - tile_size + 1), step)) + [max(0, w - tile_size)]))
     ys = sorted(set(list(range(0, max(1, h - tile_size + 1), step)) + [max(0, h - tile_size)]))
@@ -89,7 +91,7 @@ def predict_sliced(
             x_end, y_end = min(x + tile_size, w), min(y + tile_size, h)
             tw, th = x_end - x, y_end - y
             crop = image.crop((x, y, x_end, y_end))
-            det = model.predict(crop, threshold=threshold)
+            det = model.predict(crop, threshold=threshold).with_nms(threshold=0.45, class_agnostic=True)
             if len(det) == 0:
                 continue
 
@@ -117,6 +119,18 @@ def predict_sliced(
     merged_cls = np.concatenate(all_cls)
     merged_edge = np.array(all_is_edge, dtype=bool)
 
+    # 先濾除極小碎點誤報（不影響正常瓶罐）
+    bw = merged_boxes[:, 2] - merged_boxes[:, 0]
+    bh = merged_boxes[:, 3] - merged_boxes[:, 1]
+    valid_size = np.maximum(bw, bh) >= min_side_px
+    merged_boxes = merged_boxes[valid_size]
+    merged_scores = merged_scores[valid_size]
+    merged_cls = merged_cls[valid_size]
+    merged_edge = merged_edge[valid_size]
+
+    if len(merged_scores) == 0:
+        return sv.Detections.empty()
+
     # 完整框優先，其次依信心度由高到低排序
     order = sorted(
         range(len(merged_scores)),
@@ -131,17 +145,34 @@ def predict_sliced(
         suppressed = False
         for k in kept:
             kb = merged_boxes[k]
+            same_cls = merged_cls[i] == merged_cls[k]
+
+            # 計算實際重疊
             ix1, iy1 = max(b[0], kb[0]), max(b[1], kb[1])
             ix2, iy2 = min(b[2], kb[2]), min(b[3], kb[3])
             inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+
+            # 同類別且其中一個是切邊框時，外擴 12px 檢查是否為同一物體被切成兩半
+            if inter <= 0 and same_cls and (merged_edge[i] or merged_edge[k]):
+                pad = 12.0
+                if not (b[2] + pad < kb[0] or b[0] - pad > kb[2] or b[3] + pad < kb[1] or b[1] - pad > kb[3]):
+                    suppressed = True
+                    break
+                continue
+
             if inter <= 0:
                 continue
+
             area_k = max(0.0, (kb[2] - kb[0]) * (kb[3] - kb[1]))
             iou = inter / (area_b + area_k - inter + 1e-6)
             ios = inter / (min(area_b, area_k) + 1e-6)
 
             if merged_edge[i]:
                 if iou >= edge_iou or ios >= edge_ios:
+                    suppressed = True
+                    break
+            elif same_cls:
+                if iou >= 0.25 or ios >= 0.45:
                     suppressed = True
                     break
             else:
