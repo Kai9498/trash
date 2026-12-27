@@ -624,7 +624,7 @@
        * 透過瀏覽器已自動轉正的 Image 物件繪製到乾淨 Canvas，
        * 去除 EXIF 方向標記並適度縮放（最長邊 1600px），加速上傳並確保座標 100% 吻合。
        */
-      function createNormalizedUploadBlob(img, maxSide = 1600) {
+      function createNormalizedUploadBlob(img, maxSide = 4096) {
         return new Promise((resolve, reject) => {
           try {
             const origW = img.naturalWidth || img.width;
@@ -722,7 +722,7 @@
           const formData = new FormData();
           formData.append('file', item.normalizedBlob, item.name.replace(/\.[^.]+$/, '') + '.jpg');
           // 固定向後端要求 0.10 以上結果，讓前端滑桿可以即時過濾
-          formData.append('threshold', '0.10');
+          formData.append('threshold', '0.25');
 
           const response = await fetch(predictUrl, {
             method: 'POST',
