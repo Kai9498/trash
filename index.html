@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>沙灘與叢林垃圾即時辨識平台 (RF-DETR v10)</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & Noto Sans TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans TC', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col antialiased selection:bg-emerald-200 selection:text-emerald-900">
+
+  <!-- Toast 通知容器（取代 alert/confirm） -->
+  <div id="toastContainer" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
+
+  <!-- 頂部導覽列 -->
+  <header class="bg-gradient-to-r from-emerald-900 via-teal-800 to-emerald-900 text-white shadow-lg">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
+      <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div class="flex items-start sm:items-center gap-3.5">
+          <div class="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur border border-white/20 flex items-center justify-center shrink-0 shadow-inner">
+            <svg class="w-6 h-6 text-emerald-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="text-xl sm:text-2xl font-bold tracking-tight">沙灘與叢林垃圾即時辨識平台</h1>
+              <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-400/20 text-amber-200 border border-amber-300/30">
+                RF-DETR Medium v10
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 mt-1.5 text-xs sm:text-sm text-emerald-100/90">
+              <span id="headerStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900/40 border border-white/15">
+                <span id="headerStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                <span id="headerStatusText">尚未連線至 v10 後端</span>
+              </span>
+              <span class="hidden sm:inline text-emerald-300/60">•</span>
+              <span class="text-emerald-200/80">576×576 · 4 類別專屬偵測</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右側快捷操作 -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="headerQuickConnectBtn" type="button" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm transition active:scale-95">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+            一鍵連線 v10 模型
+          </button>
+          <button id="exportCsvBtn" type="button" disabled class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium bg-emerald-500 hover:bg-emerald-400 disabled:bg-white/10 disabled:text-white/40 disabled:cursor-not-allowed text-white shadow-sm transition active:scale-95">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            匯出 CSV
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主內容區 -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- 左側控制面板 -->
+      <aside class="lg:col-span-4 space-y-5">
+
+        <!-- 卡片 1：RF-DETR v10 後端連線設定 -->
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+              RF-DETR v10 模型連線
+            </h2>
+            <span id="connPill" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
+              待連線
+            </span>
+          </div>
+
+          <div class="space-y-3">
+            <div>
+              <label for="apiUrlInput" class="block text-xs font-medium text-slate-600 mb-1">
+                後端 API 網址（支援 ngrok 永久固定網址）
+              </label>
+              <input
+                id="apiUrlInput"
+                type="url"
+                placeholder="https://vaporizer-lucid-said.ngrok-free.dev"
+                class="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition"
+              />
+              <p id="resolvedEndpointHint" class="text-[11px] text-slate-400 mt-1 truncate">
+                推論端點：https://vaporizer-lucid-said.ngrok-free.dev/predict
+              </p>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-1">
+              <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input id="autoConnectToggle" type="checkbox" class="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300" />
+                <span class="text-xs font-medium text-slate-700">開啟網頁自動連線此模型</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button id="testConnectBtn" type="button" class="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition active:scale-95">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+                測試並連線
+              </button>
+              <button id="resetDefaultUrlBtn" type="button" class="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition active:scale-95">
+                恢復預設網址
+              </button>
+            </div>
+
+            <div id="connMessageBox" class="hidden text-xs rounded-xl p-3 border"></div>
+          </div>
+        </section>
+
+        <!-- 卡片 2：圖片輸入（手機拍照 / 即時鏡頭 / 電腦多圖上傳） -->
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-5">
+          <h2 class="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
+            <svg class="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            拍照與圖片上傳
+          </h2>
+
+          <!-- 拍照與即時鏡頭按鈕 -->
+          <div class="grid grid-cols-2 gap-2.5 mb-3">
+            <!-- 手機原生相機拍照 -->
+            <label for="mobileCameraInput" class="cursor-pointer flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm shadow-sm transition active:scale-95 text-center">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+              <span>手機直接拍照</span>
+              <input id="mobileCameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+            </label>
+
+            <!-- 瀏覽器即時鏡頭 -->
+            <button id="toggleCameraBtn" type="button" class="flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm shadow-sm transition active:scale-95">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+              <span id="toggleCameraLabel">開啟即時鏡頭</span>
+            </button>
+          </div>
+
+          <!-- 即時鏡頭預覽區（預設隱藏） -->
+          <div id="liveCameraPanel" class="hidden mb-3 rounded-xl overflow-hidden border border-slate-200 bg-slate-950">
+            <div class="relative aspect-[4/3] bg-black flex items-center justify-center">
+              <video id="cameraVideo" autoplay playsinline muted class="w-full h-full object-cover"></video>
+            </div>
+            <div class="p-2.5 bg-slate-900 flex items-center justify-between gap-2">
+              <button id="switchCameraBtn" type="button" class="px-3 py-2 rounded-lg text-xs font-medium bg-slate-700 hover:bg-slate-600 text-white transition">
+                切換前後鏡頭
+              </button>
+              <button id="capturePhotoBtn" type="button" class="flex-1 px-3 py-2 rounded-lg text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-white transition active:scale-95">
+                拍攝並立即辨識
+              </button>
+            </div>
+          </div>
+
+          <!-- 電腦 / 手機多圖拖放區 -->
+          <label
+            id="dropZone"
+            for="multiFileInput"
+            class="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-emerald-500 hover:bg-emerald-50/40 rounded-2xl p-6 text-center cursor-pointer transition"
+          >
+            <svg class="w-9 h-9 text-slate-400 mb-2" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+            <p class="text-sm font-semibold text-slate-700">點擊或拖放多張圖片至此</p>
+            <p class="text-xs text-slate-500 mt-1">支援 JPG / PNG / WebP / HEIC · 自動校正手機直拍方向</p>
+            <input id="multiFileInput" type="file" accept="image/*" multiple class="hidden" />
+          </label>
+
+          <!-- 自動辨識開關與批次操作按鈕 -->
+          <div class="mt-4 space-y-3">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input id="autoDetectToggle" type="checkbox" checked class="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300" />
+              <span class="text-xs font-medium text-slate-700">拍照或選圖後立即自動辨識</span>
+            </label>
+
+            <div class="flex gap-2">
+              <button id="runBatchBtn" type="button" disabled class="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white shadow-sm transition active:scale-95">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                開始批次辨識
+              </button>
+              <button id="clearAllBtn" type="button" disabled class="px-3.5 py-2.5 rounded-xl text-sm font-medium bg-rose-50 hover:bg-rose-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-rose-600 transition">
+                清空
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 卡片 3：信心度過濾與批次統計 -->
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-5">
+          <div class="flex items-center justify-between mb-2">
+            <h2 class="text-base font-bold text-slate-900">信心度門檻 (Confidence)</h2>
+            <span id="thresholdValue" class="text-sm font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-lg">0.35</span>
+          </div>
+          <input
+            id="thresholdSlider"
+            type="range"
+            min="0.10"
+            max="0.95"
+            step="0.05"
+            value="0.35"
+            class="w-full accent-emerald-600 cursor-pointer"
+          />
+          <div class="flex justify-between text-[11px] text-slate-400 mt-1 mb-4">
+            <span>0.10 (寬鬆)</span>
+            <span>0.50</span>
+            <span>0.95 (嚴格)</span>
+          </div>
+
+          <!-- 批次統計數據 -->
+          <div class="border-t border-slate-100 pt-4">
+            <div class="grid grid-cols-2 gap-2.5 mb-3">
+              <div class="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                <div class="text-xs text-slate-500">已處理圖片</div>
+                <div id="statTotalImages" class="text-xl font-bold text-slate-900 mt-0.5">0</div>
+              </div>
+              <div class="rounded-xl bg-emerald-50/70 border border-emerald-100 p-3">
+                <div class="text-xs text-emerald-700">偵測垃圾總數</div>
+                <div id="statTotalDetections" class="text-xl font-bold text-emerald-800 mt-0.5">0</div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-orange-50 border border-orange-100">
+                <span class="flex items-center gap-1.5 font-medium text-orange-800">
+                  <span class="w-2.5 h-2.5 rounded-full bg-orange-500"></span>鋁罐
+                </span>
+                <span id="statCan" class="font-bold text-orange-900">0</span>
+              </div>
+              <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-cyan-50 border border-cyan-100">
+                <span class="flex items-center gap-1.5 font-medium text-cyan-800">
+                  <span class="w-2.5 h-2.5 rounded-full bg-cyan-500"></span>玻璃瓶
+                </span>
+                <span id="statGlass" class="font-bold text-cyan-900">0</span>
+              </div>
+              <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-purple-50 border border-purple-100">
+                <span class="flex items-center gap-1.5 font-medium text-purple-800">
+                  <span class="w-2.5 h-2.5 rounded-full bg-purple-500"></span>塑膠袋
+                </span>
+                <span id="statBag" class="font-bold text-purple-900">0</span>
+              </div>
+              <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-blue-50 border border-blue-100">
+                <span class="flex items-center gap-1.5 font-medium text-blue-800">
+                  <span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>塑膠瓶
+                </span>
+                <span id="statBottle" class="font-bold text-blue-900">0</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- 右側結果視覺化區域 -->
+      <section class="lg:col-span-8 space-y-4">
+        <!-- 標題與類別圖例 -->
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <h2 class="text-base sm:text-lg font-bold text-slate-900">辨識佇列與視覺化結果</h2>
+            <span id="queueCountBadge" class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">0 張圖片</span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 text-orange-800 border border-orange-200">
+              <span class="w-2 h-2 rounded-full bg-orange-500"></span>鋁罐
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-50 text-cyan-800 border border-cyan-200">
+              <span class="w-2 h-2 rounded-full bg-cyan-500"></span>玻璃瓶
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-50 text-purple-800 border border-purple-200">
+              <span class="w-2 h-2 rounded-full bg-purple-500"></span>塑膠袋
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800 border border-blue-200">
+              <span class="w-2 h-2 rounded-full bg-blue-500"></span>塑膠瓶
+            </span>
+          </div>
+        </div>
+
+        <!-- 空白狀態提示 -->
+        <div id="emptyState" class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-10 sm:p-14 text-center">
+          <div class="w-16 h-16 mx-auto rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-4">
+            <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-800">尚未加入任何圖片</h3>
+          <p class="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
+            請使用左側的「手機直接拍照」、「開啟即時鏡頭」或拖放多張圖片，系統將直接呼叫您的 <strong>RF-DETR v10</strong> 模型進行即時辨識。
+          </p>
+        </div>
+
+        <!-- 圖片卡片網格 -->
+        <div id="resultsGrid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 頁尾 -->
+  <footer class="mt-10 border-t border-slate-200 bg-white/80 py-5 text-center text-xs text-slate-500 px-4">
+    <p class="font-medium text-slate-600">沙灘與叢林垃圾即時辨識平台 · 專屬 RF-DETR Medium v10 (576×576)</p>
+    <p class="mt-1">支援類別：aluminum can (鋁罐) / glass bottle (玻璃瓶) / plastic bag (塑膠袋) / plastic bottle (塑膠瓶)</p>
+  </footer>
+
+  <!-- 放大檢視視窗 (Lightbox) -->
+  <div id="lightboxModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h3 id="lightboxTitle" class="text-sm sm:text-base font-bold text-slate-900 truncate">圖片預覽</h3>
+          <p id="lightboxSubtitle" class="text-xs text-slate-500 mt-0.5">RF-DETR v10 辨識結果</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="lightboxDownloadBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">
+            下載標註圖 PNG
+          </button>
+          <button id="lightboxCloseBtn" type="button" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition" aria-label="關閉">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-auto bg-slate-900 flex items-center justify-center p-3 sm:p-5">
+        <canvas id="lightboxCanvas" class="max-w-full max-h-[65vh] rounded-lg shadow-lg"></canvas>
+      </div>
+
+      <div id="lightboxDetectionsList" class="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-2 max-h-32 overflow-y-auto text-xs"></div>
+    </div>
+  </div>
+
+  <!-- 核心應用程式腳本 -->
+  <script>
+    (() => {
+      // =========================================================================
+      // 1. 常數與類別設定（專屬 RF-DETR Medium v10 四類別）
+      // =========================================================================
+      const DEFAULT_API_URL = 'https://vaporizer-lucid-said.ngrok-free.dev';
+      const STORAGE_KEYS = {
+        apiUrl: 'rfdetr_v10_api_url',
+        autoConnect: 'rfdetr_v10_auto_connect',
+      };
+
+      const CLASS_META = {
+        'aluminum can': { zh: '鋁罐', color: '#f97316', bg: 'bg-orange-50', text: 'text-orange-800', border: 'border-orange-200', dot: 'bg-orange-500' },
+        'glass bottle': { zh: '玻璃瓶', color: '#06b6d4', bg: 'bg-cyan-50', text: 'text-cyan-800', border: 'border-cyan-200', dot: 'bg-cyan-500' },
+        'plastic bag': { zh: '塑膠袋', color: '#a855f7', bg: 'bg-purple-50', text: 'text-purple-800', border: 'border-purple-200', dot: 'bg-purple-500' },
+        'plastic bottle': { zh: '塑膠瓶', color: '#3b82f6', bg: 'bg-blue-50', text: 'text-blue-800', border: 'border-blue-200', dot: 'bg-blue-500' },
+      };
+
+      // =========================================================================
+      // 2. 應用程式狀態
+      // =========================================================================
+      const state = {
+        apiUrl: DEFAULT_API_URL,
+        autoConnect: true,
+        isConnected: false,
+        threshold: 0.35,
+        items: [], // { id, name, img, width, height, normalizedBlob, sendWidth, sendHeight, status, detections, error, createdAt }
+        isBatchRunning: false,
+        cameraStream: null,
+        facingMode: 'environment',
+        activeLightboxId: null,
+      };
+
+      // =========================================================================
+      // 3. DOM 參照
+      // =========================================================================
+      const dom = {
+        toastContainer: document.getElementById('toastContainer'),
+        headerStatusBadge: document.getElementById('headerStatusBadge'),
+        headerStatusDot: document.getElementById('headerStatusDot'),
+        headerStatusText: document.getElementById('headerStatusText'),
+        headerQuickConnectBtn: document.getElementById('headerQuickConnectBtn'),
+        exportCsvBtn: document.getElementById('exportCsvBtn'),
+
+        apiUrlInput: document.getElementById('apiUrlInput'),
+        resolvedEndpointHint: document.getElementById('resolvedEndpointHint'),
+        autoConnectToggle: document.getElementById('autoConnectToggle'),
+        testConnectBtn: document.getElementById('testConnectBtn'),
+        resetDefaultUrlBtn: document.getElementById('resetDefaultUrlBtn'),
+        connPill: document.getElementById('connPill'),
+        connMessageBox: document.getElementById('connMessageBox'),
+
+        mobileCameraInput: document.getElementById('mobileCameraInput'),
+        toggleCameraBtn: document.getElementById('toggleCameraBtn'),
+        toggleCameraLabel: document.getElementById('toggleCameraLabel'),
+        liveCameraPanel: document.getElementById('liveCameraPanel'),
+        cameraVideo: document.getElementById('cameraVideo'),
+        switchCameraBtn: document.getElementById('switchCameraBtn'),
+        capturePhotoBtn: document.getElementById('capturePhotoBtn'),
+
+        dropZone: document.getElementById('dropZone'),
+        multiFileInput: document.getElementById('multiFileInput'),
+        autoDetectToggle: document.getElementById('autoDetectToggle'),
+        runBatchBtn: document.getElementById('runBatchBtn'),
+        clearAllBtn: document.getElementById('clearAllBtn'),
+
+        thresholdSlider: document.getElementById('thresholdSlider'),
+        thresholdValue: document.getElementById('thresholdValue'),
+        statTotalImages: document.getElementById('statTotalImages'),
+        statTotalDetections: document.getElementById('statTotalDetections'),
+        statCan: document.getElementById('statCan'),
+        statGlass: document.getElementById('statGlass'),
+        statBag: document.getElementById('statBag'),
+        statBottle: document.getElementById('statBottle'),
+
+        queueCountBadge: document.getElementById('queueCountBadge'),
+        emptyState: document.getElementById('emptyState'),
+        resultsGrid: document.getElementById('resultsGrid'),
+
+        lightboxModal: document.getElementById('lightboxModal'),
+        lightboxTitle: document.getElementById('lightboxTitle'),
+        lightboxSubtitle: document.getElementById('lightboxSubtitle'),
+        lightboxCanvas: document.getElementById('lightboxCanvas'),
+        lightboxDetectionsList: document.getElementById('lightboxDetectionsList'),
+        lightboxDownloadBtn: document.getElementById('lightboxDownloadBtn'),
+        lightboxCloseBtn: document.getElementById('lightboxCloseBtn'),
+      };
+
+      // =========================================================================
+      // 4. 工具函式：Toast、網址解析、類別標準化
+      // =========================================================================
+      function showToast(message, type = 'info') {
+        const colors = {
+          success: 'bg-emerald-600 text-white border-emerald-500',
+          error: 'bg-rose-600 text-white border-rose-500',
+          warning: 'bg-amber-500 text-slate-950 border-amber-400',
+          info: 'bg-slate-800 text-white border-slate-700',
+        };
+        const toast = document.createElement('div');
+        toast.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-sm font-medium transition-all duration-300 opacity-0 translate-y-2 ${colors[type] || colors.info}`;
+        toast.textContent = message;
+        dom.toastContainer.appendChild(toast);
+
+        requestAnimationFrame(() => {
+          toast.classList.remove('opacity-0', 'translate-y-2');
+        });
+
+        setTimeout(() => {
+          toast.classList.add('opacity-0', '-translate-y-2');
+          setTimeout(() => toast.remove(), 300);
+        }, 3200);
+      }
+
+      function normalizeBaseUrl(rawUrl) {
+        let cleaned = (rawUrl || '').trim();
+        if (!cleaned) return '';
+        if (!/^https?:\/\//i.test(cleaned)) {
+          cleaned = 'https://' + cleaned;
+        }
+        cleaned = cleaned.replace(/\/+$/, '');
+        cleaned = cleaned.replace(/\/(predict|health)$/i, '');
+        return cleaned;
+      }
+
+      function resolvePredictUrl(rawUrl) {
+        const base = normalizeBaseUrl(rawUrl);
+        return base ? `${base}/predict` : '';
+      }
+
+      function resolveHealthUrl(rawUrl) {
+        const base = normalizeBaseUrl(rawUrl);
+        return base ? `${base}/health` : '';
+      }
+
+      function normalizeClassName(rawLabel) {
+        const key = String(rawLabel || '').trim().toLowerCase().replace(/_/g, ' ');
+        if (CLASS_META[key]) return key;
+        if (key.includes('can') || key.includes('aluminum')) return 'aluminum can';
+        if (key.includes('glass')) return 'glass bottle';
+        if (key.includes('bag')) return 'plastic bag';
+        if (key.includes('bottle') || key.includes('plastic')) return 'plastic bottle';
+        return key || 'unknown';
+      }
+
+      function getClassMeta(rawLabel) {
+        const key = normalizeClassName(rawLabel);
+        return CLASS_META[key] || {
+          zh: rawLabel || '未知物品',
+          color: '#64748b',
+          bg: 'bg-slate-100',
+          text: 'text-slate-800',
+          border: 'border-slate-200',
+          dot: 'bg-slate-500',
+        };
+      }
+
+      function updateUrlHint() {
+        const predictUrl = resolvePredictUrl(dom.apiUrlInput.value);
+        dom.resolvedEndpointHint.textContent = predictUrl
+          ? `推論端點：${predictUrl}`
+          : '請輸入後端伺服器網址';
+      }
+
+      // =========================================================================
+      // 5. 後端連線狀態管理與健康檢查
+      // =========================================================================
+      function setConnectionUI(status, detailText = '') {
+        state.isConnected = status === 'connected';
+
+        if (status === 'connected') {
+          dom.headerStatusDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          dom.headerStatusText.textContent = 'RF-DETR v10 已連線';
+          dom.connPill.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800';
+          dom.connPill.textContent = '已連線';
+          dom.connMessageBox.className = 'text-xs rounded-xl p-3 border bg-emerald-50 border-emerald-200 text-emerald-800';
+          dom.connMessageBox.textContent = detailText || '連線成功！已就緒，可開始拍照或上傳圖片辨識。';
+        } else if (status === 'connecting') {
+          dom.headerStatusDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-ping';
+          dom.headerStatusText.textContent = '連線檢查中...';
+          dom.connPill.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800';
+          dom.connPill.textContent = '連線中';
+          dom.connMessageBox.className = 'text-xs rounded-xl p-3 border bg-amber-50 border-amber-200 text-amber-800';
+          dom.connMessageBox.textContent = detailText || '正在連線至 RF-DETR v10 後端模型...';
+        } else {
+          dom.headerStatusDot.className = 'w-2 h-2 rounded-full bg-rose-400';
+          dom.headerStatusText.textContent = '尚未連線至 v10 後端';
+          dom.connPill.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700';
+          dom.connPill.textContent = '未連線';
+          if (detailText) {
+            dom.connMessageBox.className = 'text-xs rounded-xl p-3 border bg-rose-50 border-rose-200 text-rose-700';
+            dom.connMessageBox.textContent = detailText;
+          } else {
+            dom.connMessageBox.className = 'hidden';
+          }
+        }
+      }
+
+      async function testBackendConnection(silent = false) {
+        const base = normalizeBaseUrl(dom.apiUrlInput.value);
+        if (!base) {
+          setConnectionUI('error', '請先輸入後端 API 網址。');
+          if (!silent) showToast('請先輸入後端 API 網址', 'warning');
+          return false;
+        }
+
+        state.apiUrl = base;
+        dom.apiUrlInput.value = base;
+        localStorage.setItem(STORAGE_KEYS.apiUrl, base);
+        updateUrlHint();
+
+        setConnectionUI('connecting', `正在測試連線：${resolveHealthUrl(base)}`);
+
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          const response = await fetch(resolveHealthUrl(base), {
+            method: 'GET',
+            headers: {
+              'ngrok-skip-browser-warning': 'true',
+              'Accept': 'application/json',
+            },
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+
+          const data = await response.json();
+          const modelName = data.model || 'RFDETRMedium-v10';
+          setConnectionUI('connected', `連線成功！模型：${modelName}（端點：${resolvePredictUrl(base)}）`);
+          if (!silent) showToast(`已成功連線至 ${modelName}`, 'success');
+          return true;
+        } catch (err) {
+          const msg = err.name === 'AbortError'
+            ? '連線逾時，請確認 Colab 伺服器是否已啟動。'
+            : `無法連線（${err.message}），請確認 Colab 已執行並啟動 ngrok 固定網址。`;
+          setConnectionUI('error', msg);
+          if (!silent) showToast('無法連線至 RF-DETR v10 後端，請確認 Colab 是否已啟動', 'error');
+          return false;
+        }
+      }
+
+      // =========================================================================
+      // 6. 圖片讀取與手機 EXIF 方向校正（徹底解決直拍變橫框問題）
+      // =========================================================================
+      function loadImageFromBlob(blob) {
+        return new Promise((resolve, reject) => {
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve(img);
+          };
+          img.onerror = (e) => {
+            URL.revokeObjectURL(url);
+            reject(new Error('圖片讀取失敗'));
+          };
+          img.src = url;
+        });
+      }
+
+      /**
+       * 透過瀏覽器已自動轉正的 Image 物件繪製到乾淨 Canvas，
+       * 去除 EXIF 方向標記並適度縮放（最長邊 1600px），加速上傳並確保座標 100% 吻合。
+       */
+      function createNormalizedUploadBlob(img, maxSide = 1600) {
+        return new Promise((resolve, reject) => {
+          try {
+            const origW = img.naturalWidth || img.width;
+            const origH = img.naturalHeight || img.height;
+            const scale = Math.min(1, maxSide / Math.max(origW, origH));
+            const targetW = Math.max(1, Math.round(origW * scale));
+            const targetH = Math.max(1, Math.round(origH * scale));
+
+            const offCanvas = document.createElement('canvas');
+            offCanvas.width = targetW;
+            offCanvas.height = targetH;
+            const ctx = offCanvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+
+            offCanvas.toBlob(
+              (blob) => {
+                if (!blob) {
+                  reject(new Error('圖片轉正壓縮失敗'));
+                } else {
+                  resolve({ blob, sendWidth: targetW, sendHeight: targetH });
+                }
+              },
+              'image/jpeg',
+              0.92
+            );
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+
+      async function addFilesToQueue(fileList) {
+        const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/') || /\.(heic|heif|jpg|jpeg|png|webp)$/i.test(f.name));
+        if (!files.length) {
+          showToast('請選擇有效的圖片檔案', 'warning');
+          return;
+        }
+
+        const newlyAdded = [];
+        for (const file of files) {
+          try {
+            const img = await loadImageFromBlob(file);
+            const { blob, sendWidth, sendHeight } = await createNormalizedUploadBlob(img);
+            const item = {
+              id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              name: file.name || `photo_${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.jpg`,
+              img,
+              width: img.naturalWidth || img.width,
+              height: img.naturalHeight || img.height,
+              normalizedBlob: blob,
+              sendWidth,
+              sendHeight,
+              status: 'pending', // pending | processing | done | error
+              detections: [],
+              error: null,
+              createdAt: new Date(),
+            };
+            state.items.unshift(item);
+            newlyAdded.push(item);
+          } catch (err) {
+            console.error(err);
+            showToast(`讀取 ${file.name} 失敗`, 'error');
+          }
+        }
+
+        renderAllCards();
+        updateStatsAndButtons();
+
+        if (dom.autoDetectToggle.checked && newlyAdded.length > 0) {
+          for (const item of newlyAdded) {
+            await detectSingleItem(item.id);
+          }
+        }
+      }
+
+      // =========================================================================
+      // 7. 呼叫 RF-DETR v10 FastAPI 後端進行推論
+      // =========================================================================
+      async function detectSingleItem(itemId) {
+        const item = state.items.find((i) => i.id === itemId);
+        if (!item) return;
+
+        const predictUrl = resolvePredictUrl(dom.apiUrlInput.value || state.apiUrl);
+        if (!predictUrl) {
+          showToast('請先設定 RF-DETR v10 後端網址', 'warning');
+          return;
+        }
+
+        item.status = 'processing';
+        item.error = null;
+        updateSingleCard(item);
+        updateStatsAndButtons();
+
+        try {
+          const formData = new FormData();
+          formData.append('file', item.normalizedBlob, item.name.replace(/\.[^.]+$/, '') + '.jpg');
+          // 固定向後端要求 0.10 以上結果，讓前端滑桿可以即時過濾
+          formData.append('threshold', '0.10');
+
+          const response = await fetch(predictUrl, {
+            method: 'POST',
+            headers: {
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: formData,
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+
+          const data = await response.json();
+          const rawList = Array.isArray(data.detections) ? data.detections : [];
+
+          // 依後端實際推論尺寸還原至原圖座標
+          const respW = (data.image_size && data.image_size.width) || item.sendWidth;
+          const respH = (data.image_size && data.image_size.height) || item.sendHeight;
+          const scaleX = item.width / respW;
+          const scaleY = item.height / respH;
+
+          item.detections = rawList.map((det) => {
+            const label = normalizeClassName(det.class || det.class_name || det.label);
+            const conf = Number(det.confidence ?? det.score ?? 0);
+
+            let x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            if (Array.isArray(det.bbox_norm) && det.bbox_norm.length === 4) {
+              x1 = det.bbox_norm[0] * item.width;
+              y1 = det.bbox_norm[1] * item.height;
+              x2 = det.bbox_norm[2] * item.width;
+              y2 = det.bbox_norm[3] * item.height;
+            } else if (Array.isArray(det.bbox) && det.bbox.length === 4) {
+              x1 = det.bbox[0] * scaleX;
+              y1 = det.bbox[1] * scaleY;
+              x2 = det.bbox[2] * scaleX;
+              y2 = det.bbox[3] * scaleY;
+            }
+
+            return {
+              className: label,
+              confidence: conf,
+              bbox: [x1, y1, x2, y2],
+            };
+          });
+
+          item.status = 'done';
+          if (!state.isConnected) {
+            setConnectionUI('connected', `已透過推論確認連線：${predictUrl}`);
+          }
+        } catch (err) {
+          console.error('RF-DETR 推論失敗:', err);
+          item.status = 'error';
+          item.error = err.message || '連線失敗';
+          showToast(`${item.name} 辨識失敗：${item.error}`, 'error');
+        }
+
+        updateSingleCard(item);
+        updateStatsAndButtons();
+        if (state.activeLightboxId === item.id) {
+          renderLightbox(item);
+        }
+      }
+
+      async function runBatchDetection() {
+        if (state.isBatchRunning) return;
+        const targets = state.items.filter((i) => i.status === 'pending' || i.status === 'error');
+        const listToRun = targets.length > 0 ? targets : state.items;
+
+        if (!listToRun.length) return;
+
+        state.isBatchRunning = true;
+        updateStatsAndButtons();
+
+        for (const item of listToRun) {
+          await detectSingleItem(item.id);
+        }
+
+        state.isBatchRunning = false;
+        updateStatsAndButtons();
+        showToast(`批次辨識完成，共處理 ${listToRun.length} 張圖片`, 'success');
+      }
+
+      // =========================================================================
+      // 8. Canvas 標註框繪製（自適應線寬與標籤字體）
+      // =========================================================================
+      function getFilteredDetections(item) {
+        return (item.detections || []).filter((d) => d.confidence >= state.threshold);
+      }
+
+      function drawAnnotatedCanvas(canvas, item) {
+        if (!canvas || !item || !item.img) return;
+        const w = item.width;
+        const h = item.height;
+        canvas.width = w;
+        canvas.height = h;
+
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(item.img, 0, 0, w, h);
+
+        const filtered = getFilteredDetections(item);
+        const baseScale = Math.max(w, h) / 1000;
+        const lineWidth = Math.max(2.5, Math.round(3.5 * baseScale));
+        const fontSize = Math.max(14, Math.round(22 * baseScale));
+        const padX = Math.round(fontSize * 0.45);
+        const padY = Math.round(fontSize * 0.25);
+
+        ctx.font = `700 ${fontSize}px "Noto Sans TC", "Inter", sans-serif`;
+        ctx.textBaseline = 'top';
+
+        for (const det of filtered) {
+          const meta = getClassMeta(det.className);
+          const [x1, y1, x2, y2] = det.bbox;
+          const bw = Math.max(1, x2 - x1);
+          const bh = Math.max(1, y2 - y1);
+
+          // 半透明底色與高對比外框
+          ctx.fillStyle = `${meta.color}22`;
+          ctx.fillRect(x1, y1, bw, bh);
+
+          ctx.strokeStyle = meta.color;
+          ctx.lineWidth = lineWidth;
+          ctx.strokeRect(x1, y1, bw, bh);
+
+          // 標籤文字背景
+          const labelText = `${meta.zh} ${Math.round(det.confidence * 100)}%`;
+          const textWidth = ctx.measureText(labelText).width;
+          const boxW = textWidth + padX * 2;
+          const boxH = fontSize + padY * 2;
+          const labelX = Math.max(0, Math.min(x1, w - boxW));
+          const labelY = y1 - boxH >= 0 ? y1 - boxH : Math.min(y1 + lineWidth, h - boxH);
+
+          ctx.fillStyle = meta.color;
+          ctx.fillRect(labelX, labelY, boxW, boxH);
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(labelText, labelX + padX, labelY + padY);
+        }
+      }
+
+      // =========================================================================
+      // 9. 卡片清單與統計介面渲染
+      // =========================================================================
+      function buildCardElement(item) {
+        const card = document.createElement('article');
+        card.id = `card_${item.id}`;
+        card.className = 'bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden flex flex-col transition hover:shadow-md';
+
+        card.innerHTML = `
+          <div class="relative bg-slate-900 aspect-[4/3] flex items-center justify-center overflow-hidden group cursor-pointer" data-action="lightbox">
+            <canvas class="w-full h-full object-contain"></canvas>
+
+            <!-- 左上狀態標籤 -->
+            <div data-role="statusBadge" class="absolute top-3 left-3 px-2.5 py-1 rounded-full text-xs font-bold shadow-md backdrop-blur"></div>
+
+            <!-- 左下模型來源標籤 -->
+            <div class="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500 text-slate-950 shadow-md">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2" />
+              </svg>
+              RF-DETR v10
+            </div>
+
+            <!-- 右上操作按鈕 -->
+            <div class="absolute top-3 right-3 flex items-center gap-1.5">
+              <button type="button" data-action="redetect" title="重新辨識" class="p-2 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white shadow backdrop-blur transition active:scale-95">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </button>
+              <button type="button" data-action="delete" title="移除圖片" class="p-2 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white shadow backdrop-blur transition active:scale-95">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-slate-800 truncate" title="${item.name}">${item.name}</h3>
+              <span class="text-xs text-slate-400 shrink-0">${item.width}×${item.height}</span>
+            </div>
+            <div data-role="tagsContainer" class="flex flex-wrap gap-1.5"></div>
+          </div>
+        `;
+
+        // 綁定卡片內點擊事件
+        card.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-action]');
+          if (!btn) return;
+          const action = btn.dataset.action;
+          if (action === 'delete') {
+            e.stopPropagation();
+            state.items = state.items.filter((i) => i.id !== item.id);
+            card.remove();
+            updateStatsAndButtons();
+            return;
+          }
+          if (action === 'redetect') {
+            e.stopPropagation();
+            detectSingleItem(item.id);
+            return;
+          }
+          if (action === 'lightbox') {
+            openLightbox(item.id);
+          }
+        });
+
+        updateCardContent(card, item);
+        return card;
+      }
+
+      function updateCardContent(card, item) {
+        const canvas = card.querySelector('canvas');
+        const statusBadge = card.querySelector('[data-role="statusBadge"]');
+        const tagsContainer = card.querySelector('[data-role="tagsContainer"]');
+
+        drawAnnotatedCanvas(canvas, item);
+
+        const filtered = getFilteredDetections(item);
+
+        if (item.status === 'processing') {
+          statusBadge.className = 'absolute top-3 left-3 px-2.5 py-1 rounded-full text-xs font-bold shadow-md bg-amber-500 text-slate-950 animate-pulse';
+          statusBadge.textContent = '辨識中...';
+          tagsContainer.innerHTML = '<span class="text-xs text-amber-600 font-medium">正在傳送至 RF-DETR v10 模型...</span>';
+        } else if (item.status === 'error') {
+          statusBadge.className = 'absolute top-3 left-3 px-2.5 py-1 rounded-full text-xs font-bold shadow-md bg-rose-600 text-white';
+          statusBadge.textContent = '辨識失敗';
+          tagsContainer.innerHTML = `<span class="text-xs text-rose-600 font-medium">${item.error || '連線錯誤，請重試'}</span>`;
+        } else if (item.status === 'done') {
+          statusBadge.className = 'absolute top-3 left-3 px-2.5 py-1 rounded-full text-xs font-bold shadow-md bg-emerald-600 text-white';
+          statusBadge.textContent = `✓ 偵測 ${filtered.length} 件`;
+
+          if (filtered.length === 0) {
+            tagsContainer.innerHTML = '<span class="text-xs text-slate-400">此門檻下未偵測到垃圾物件</span>';
+          } else {
+            const counts = {};
+            filtered.forEach((d) => {
+              counts[d.className] = (counts[d.className] || 0) + 1;
+            });
+            tagsContainer.innerHTML = Object.entries(counts)
+              .map(([cls, cnt]) => {
+                const meta = getClassMeta(cls);
+                return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${meta.bg} ${meta.text} ${meta.border}">
+                  <span class="w-2 h-2 rounded-full ${meta.dot}"></span>${meta.zh} ×${cnt}
+                </span>`;
+              })
+              .join('');
+          }
+        } else {
+          statusBadge.className = 'absolute top-3 left-3 px-2.5 py-1 rounded-full text-xs font-bold shadow-md bg-slate-700/90 text-white';
+          statusBadge.textContent = '待辨識';
+          tagsContainer.innerHTML = '<span class="text-xs text-slate-400">點擊「開始批次辨識」或右上角重新辨識</span>';
+        }
+      }
+
+      function updateSingleCard(item) {
+        const card = document.getElementById(`card_${item.id}`);
+        if (card) {
+          updateCardContent(card, item);
+        }
+      }
+
+      function renderAllCards() {
+        dom.resultsGrid.innerHTML = '';
+        for (const item of state.items) {
+          dom.resultsGrid.appendChild(buildCardElement(item));
+        }
+      }
+
+      function updateStatsAndButtons() {
+        const totalImages = state.items.length;
+        dom.queueCountBadge.textContent = `${totalImages} 張圖片`;
+        dom.emptyState.classList.toggle('hidden', totalImages > 0);
+
+        let totalDet = 0;
+        const counts = {
+          'aluminum can': 0,
+          'glass bottle': 0,
+          'plastic bag': 0,
+          'plastic bottle': 0,
+        };
+
+        for (const item of state.items) {
+          if (item.status !== 'done') continue;
+          const filtered = getFilteredDetections(item);
+          totalDet += filtered.length;
+          for (const d of filtered) {
+            if (counts[d.className] !== undefined) {
+              counts[d.className]++;
+            }
+          }
+        }
+
+        dom.statTotalImages.textContent = state.items.filter((i) => i.status === 'done').length;
+        dom.statTotalDetections.textContent = totalDet;
+        dom.statCan.textContent = counts['aluminum can'];
+        dom.statGlass.textContent = counts['glass bottle'];
+        dom.statBag.textContent = counts['plastic bag'];
+        dom.statBottle.textContent = counts['plastic bottle'];
+
+        dom.runBatchBtn.disabled = totalImages === 0 || state.isBatchRunning;
+        dom.clearAllBtn.disabled = totalImages === 0 || state.isBatchRunning;
+        dom.exportCsvBtn.disabled = !state.items.some((i) => i.status === 'done');
+      }
+
+      // =========================================================================
+      // 10. 放大檢視 (Lightbox) 與 PNG / CSV 匯出
+      // =========================================================================
+      function openLightbox(itemId) {
+        const item = state.items.find((i) => i.id === itemId);
+        if (!item) return;
+        state.activeLightboxId = itemId;
+        renderLightbox(item);
+        dom.lightboxModal.classList.remove('hidden');
+      }
+
+      function renderLightbox(item) {
+        const filtered = getFilteredDetections(item);
+        dom.lightboxTitle.textContent = item.name;
+        dom.lightboxSubtitle.textContent = `RF-DETR Medium v10 · ${item.width}×${item.height} · 門檻 ${state.threshold.toFixed(2)} · 偵測 ${filtered.length} 件`;
+
+        drawAnnotatedCanvas(dom.lightboxCanvas, item);
+
+        if (filtered.length === 0) {
+          dom.lightboxDetectionsList.innerHTML = '<span class="text-slate-400">目前信心度門檻下無偵測物件</span>';
+        } else {
+          dom.lightboxDetectionsList.innerHTML = filtered
+            .map((d, idx) => {
+              const meta = getClassMeta(d.className);
+              return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium ${meta.bg} ${meta.text} ${meta.border}">
+                <span class="w-2 h-2 rounded-full ${meta.dot}"></span>
+                #${idx + 1} ${meta.zh} (${Math.round(d.confidence * 100)}%)
+              </span>`;
+            })
+            .join('');
+        }
+      }
+
+      function closeLightbox() {
+        state.activeLightboxId = null;
+        dom.lightboxModal.classList.add('hidden');
+      }
+
+      function downloadLightboxPng() {
+        const item = state.items.find((i) => i.id === state.activeLightboxId);
+        if (!item) return;
+        const link = document.createElement('a');
+        link.download = `rfdetr_v10_${item.name.replace(/\.[^.]+$/, '')}.png`;
+        link.href = dom.lightboxCanvas.toDataURL('image/png');
+        link.click();
+        showToast('已下載標註結果 PNG', 'success');
+      }
+
+      function exportCsvReport() {
+        const doneItems = state.items.filter((i) => i.status === 'done');
+        if (!doneItems.length) return;
+
+        const headers = ['檔案名稱', '模型引擎', '圖片寬度', '圖片高度', '類別(英文)', '類別(中文)', '信心度', 'X1', 'Y1', 'X2', 'Y2'];
+        const rows = [headers.join(',')];
+
+        for (const item of doneItems) {
+          const filtered = getFilteredDetections(item);
+          if (filtered.length === 0) {
+            rows.push([`"${item.name}"`, 'RF-DETR Medium v10', item.width, item.height, 'none', '無偵測物件', 0, 0, 0, 0, 0].join(','));
+          } else {
+            for (const d of filtered) {
+              const meta = getClassMeta(d.className);
+              const [x1, y1, x2, y2] = d.bbox.map((v) => Math.round(v));
+              rows.push([
+                `"${item.name}"`,
+                'RF-DETR Medium v10',
+                item.width,
+                item.height,
+                d.className,
+                meta.zh,
+                d.confidence.toFixed(4),
+                x1, y1, x2, y2,
+              ].join(','));
+            }
+          }
+        }
+
+        const csvContent = '\uFEFF' + rows.join('\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `rfdetr_v10_report_${new Date().toISOString().slice(0, 10)}.csv`;
+        link.click();
+        URL.revokeObjectURL(url);
+        showToast('CSV 辨識報表已匯出', 'success');
+      }
+
+      // =========================================================================
+      // 11. 瀏覽器即時鏡頭控制
+      // =========================================================================
+      async function startCamera() {
+        try {
+          if (state.cameraStream) {
+            stopCamera();
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: state.facingMode, width: { ideal: 1280 }, height: { ideal: 960 } },
+            audio: false,
+          });
+          state.cameraStream = stream;
+          dom.cameraVideo.srcObject = stream;
+          dom.liveCameraPanel.classList.remove('hidden');
+          dom.toggleCameraLabel.textContent = '關閉即時鏡頭';
+        } catch (err) {
+          console.error(err);
+          showToast('無法開啟鏡頭，請確認瀏覽器相機權限或改用「手機直接拍照」', 'error');
+        }
+      }
+
+      function stopCamera() {
+        if (state.cameraStream) {
+          state.cameraStream.getTracks().forEach((t) => t.stop());
+          state.cameraStream = null;
+        }
+        dom.cameraVideo.srcObject = null;
+        dom.liveCameraPanel.classList.add('hidden');
+        dom.toggleCameraLabel.textContent = '開啟即時鏡頭';
+      }
+
+      function captureFromLiveCamera() {
+        const video = dom.cameraVideo;
+        if (!video.videoWidth || !video.videoHeight) return;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+
+        canvas.toBlob((blob) => {
+          if (!blob) return;
+          const file = new File([blob], `camera_${Date.now()}.jpg`, { type: 'image/jpeg' });
+          addFilesToQueue([file]);
+        }, 'image/jpeg', 0.92);
+      }
+
+      // =========================================================================
+      // 12. 初始化與事件綁定
+      // =========================================================================
+      function init() {
+        // 讀取儲存設定（若舊設定仍是臨時 trycloudflare 則自動換成 ngrok 永久固定網址）
+        let savedUrl = localStorage.getItem(STORAGE_KEYS.apiUrl) || DEFAULT_API_URL;
+        if (savedUrl.includes('trycloudflare.com')) {
+          savedUrl = DEFAULT_API_URL;
+          localStorage.setItem(STORAGE_KEYS.apiUrl, savedUrl);
+        }
+        state.apiUrl = savedUrl;
+        dom.apiUrlInput.value = savedUrl;
+        updateUrlHint();
+
+        const savedAuto = localStorage.getItem(STORAGE_KEYS.autoConnect);
+        state.autoConnect = savedAuto === null ? true : savedAuto === 'true';
+        dom.autoConnectToggle.checked = state.autoConnect;
+
+        // 綁定連線控制事件
+        dom.apiUrlInput.addEventListener('input', updateUrlHint);
+        dom.testConnectBtn.addEventListener('click', () => testBackendConnection(false));
+        dom.headerQuickConnectBtn.addEventListener('click', () => testBackendConnection(false));
+
+        dom.resetDefaultUrlBtn.addEventListener('click', () => {
+          dom.apiUrlInput.value = DEFAULT_API_URL;
+          state.apiUrl = DEFAULT_API_URL;
+          localStorage.setItem(STORAGE_KEYS.apiUrl, DEFAULT_API_URL);
+          updateUrlHint();
+          showToast('已恢復為您的 ngrok 永久固定網址', 'info');
+        });
+
+        dom.autoConnectToggle.addEventListener('change', (e) => {
+          state.autoConnect = e.target.checked;
+          localStorage.setItem(STORAGE_KEYS.autoConnect, String(state.autoConnect));
+        });
+
+        // 綁定拍照與多圖上傳事件
+        dom.mobileCameraInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files.length) {
+            addFilesToQueue(e.target.files);
+            e.target.value = '';
+          }
+        });
+
+        dom.multiFileInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files.length) {
+            addFilesToQueue(e.target.files);
+            e.target.value = '';
+          }
+        });
+
+        // 拖放上傳事件
+        ['dragenter', 'dragover'].forEach((evt) => {
+          dom.dropZone.addEventListener(evt, (e) => {
+            e.preventDefault();
+            dom.dropZone.classList.add('border-emerald-500', 'bg-emerald-50/70');
+          });
+        });
+        ['dragleave', 'drop'].forEach((evt) => {
+          dom.dropZone.addEventListener(evt, (e) => {
+            e.preventDefault();
+            dom.dropZone.classList.remove('border-emerald-500', 'bg-emerald-50/70');
+          });
+        });
+        dom.dropZone.addEventListener('drop', (e) => {
+          if (e.dataTransfer && e.dataTransfer.files) {
+            addFilesToQueue(e.dataTransfer.files);
+          }
+        });
+
+        // 即時鏡頭控制
+        dom.toggleCameraBtn.addEventListener('click', () => {
+          if (state.cameraStream) {
+            stopCamera();
+          } else {
+            startCamera();
+          }
+        });
+        dom.switchCameraBtn.addEventListener('click', () => {
+          state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+          startCamera();
+        });
+        dom.capturePhotoBtn.addEventListener('click', captureFromLiveCamera);
+
+        // 批次辨識與清空
+        dom.runBatchBtn.addEventListener('click', runBatchDetection);
+        dom.clearAllBtn.addEventListener('click', () => {
+          state.items = [];
+          renderAllCards();
+          updateStatsAndButtons();
+          showToast('已清空所有圖片', 'info');
+        });
+
+        // 信心度滑桿即時重繪
+        dom.thresholdSlider.addEventListener('input', (e) => {
+          state.threshold = parseFloat(e.target.value);
+          dom.thresholdValue.textContent = state.threshold.toFixed(2);
+          state.items.forEach(updateSingleCard);
+          updateStatsAndButtons();
+          if (state.activeLightboxId) {
+            const activeItem = state.items.find((i) => i.id === state.activeLightboxId);
+            if (activeItem) renderLightbox(activeItem);
+          }
+        });
+
+        // Lightbox 與匯出
+        dom.lightboxCloseBtn.addEventListener('click', closeLightbox);
+        dom.lightboxModal.addEventListener('click', (e) => {
+          if (e.target === dom.lightboxModal) closeLightbox();
+        });
+        dom.lightboxDownloadBtn.addEventListener('click', downloadLightboxPng);
+        dom.exportCsvBtn.addEventListener('click', exportCsvReport);
+
+        // 若開啟自動連線則立即測試連線
+        if (state.autoConnect) {
+          testBackendConnection(true);
+        }
+      }
+
+      window.addEventListener('DOMContentLoaded', init);
+    })();
+  </script>
+</body>
+</html>
