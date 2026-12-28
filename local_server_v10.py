@@ -1,6 +1,7 @@
 import io
 import os
 import subprocess
+from typing import Optional
 import numpy as np
 import torch
 import uvicorn
@@ -8,7 +9,7 @@ import supervision as sv
 from fastapi import FastAPI, File, UploadFile, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ExifTags
 from rfdetr import RFDETRMedium
 
 # ================= 設定區 =================
@@ -26,6 +27,14 @@ PORT = 8000
 # 切片參數（對齊 Colab 定案；若本機純 CPU 覺得 4K 圖跑太慢，可把 TILE_SIZE 改為 960）
 TILE_SIZE = 640
 OVERLAP = 160
+
+# 材質危害與清理急迫度權重
+CLASS_WEIGHTS = {
+    "plastic bag": 1.5,     # 最易隨風入海、危害海洋生物
+    "glass bottle": 1.3,    # 易碎、具割傷風險
+    "plastic bottle": 1.0,  # 體積大、難分解
+    "aluminum can": 0.8,    # 較重不易飄散、具回收價值
+}
 # ==========================================
 
 if not os.path.exists(MODEL_PATH):
@@ -36,7 +45,7 @@ if not os.path.exists(MODEL_PATH):
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"正在載入 RF-DETR v10 模型：{os.path.basename(MODEL_PATH)}（裝置：{device}）...")
 if os.path.basename(MODEL_PATH) != "checkpoint_best_total.pth":
-    print("⚠️ 提醒：目前載入的是 checkpoint_best_ema.pth，建議從雲端硬碟補放 checkpoint_best_total.pth 以完全對齊 Colab 效果。")
+    print("⚠️ 提醒：目前載入的是 checkpoint_best_ema.pth，建議補放 checkpoint_best_total.pth 以完全對齊 Colab 效果。")
 
 model = RFDETRMedium(pretrain_weights=MODEL_PATH, device=device)
 print("✅ 模型載入完成！")
@@ -50,6 +59,206 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _to_float(val) -> float:
+    if isinstance(val, tuple) and len(val) == 2:
+        return float(val[0]) / float(val[1]) if val[1] else 0.0
+    return float(val)
+
+
+def _dms_to_deg(dms, ref: str) -> Optional[float]:
+    if not dms or len(dms) != 3:
+        return None
+    deg = _to_float(dms[0]) + _to_float(dms[1]) / 60.0 + _to_float(dms[2]) / 3600.0
+    if str(ref).upper() in ("S", "W"):
+        deg = -deg
+    return round(deg, 6)
+
+
+def extract_exif_gps(raw_image: Image.Image) -> dict:
+    """從原始照片 EXIF 擷取 GPS 經緯度與海拔高度（需在轉正與 convert 之前呼叫）"""
+    try:
+        exif = raw_image.getexif()
+        if not exif:
+            return {"has_gps": False, "lat": None, "lng": None, "alt": None, "source": "none"}
+
+        gps_ifd = None
+        if hasattr(exif, "get_ifd"):
+            gps_ifd = exif.get_ifd(ExifTags.IFD.GPSInfo)
+        if not gps_ifd:
+            gps_ifd = exif.get(34853)
+        if not isinstance(gps_ifd, dict) or not gps_ifd:
+            return {"has_gps": False, "lat": None, "lng": None, "alt": None, "source": "none"}
+
+        gps_data = {ExifTags.GPSTAGS.get(k, k): v for k, v in gps_ifd.items()}
+        lat = _dms_to_deg(gps_data.get("GPSLatitude"), gps_data.get("GPSLatitudeRef", "N"))
+        lng = _dms_to_deg(gps_data.get("GPSLongitude"), gps_data.get("GPSLongitudeRef", "E"))
+
+        alt = None
+        if "GPSAltitude" in gps_data:
+            alt = round(_to_float(gps_data["GPSAltitude"]), 2)
+            if gps_data.get("GPSAltitudeRef") in (1, b"\x01"):
+                alt = -alt
+
+        if lat is not None and lng is not None:
+            return {"has_gps": True, "lat": lat, "lng": lng, "alt": alt, "source": "exif"}
+    except Exception as e:
+        print(f"  ↳ EXIF GPS 解析略過：{e}")
+
+    return {"has_gps": False, "lat": None, "lng": None, "alt": None, "source": "none"}
+
+
+def analyze_density_and_priority(
+    results: list,
+    img_w: int,
+    img_h: int,
+    eval_threshold: float = 0.50,
+    grid_cols: int = 4,
+    grid_rows: int = 3,
+) -> dict:
+    """自動判斷近拍／中距／空拍模式，並依物品數量、種類權重與聚集度計算優先等級"""
+    valid = [r for r in results if r["confidence"] >= eval_threshold]
+    total_count = len(valid)
+
+    if total_count == 0:
+        return {
+            "eval_threshold": eval_threshold,
+            "distance_mode": "unknown",
+            "distance_label": "無目標",
+            "median_side_pct": 0.0,
+            "valid_count": 0,
+            "distinct_classes": 0,
+            "high_risk_count": 0,
+            "weighted_score": 0.0,
+            "area_ratio_pct": 0.0,
+            "cluster_bonus": 0.0,
+            "diversity_bonus": 0.0,
+            "max_cell_count": 0,
+            "hotspots": [],
+            "grid_counts": [[0] * grid_cols for _ in range(grid_rows)],
+            "priority_score": 0.0,
+            "priority_level": "P0",
+            "priority_label": "無需處理",
+            "color": "gray",
+            "recommendation": "未偵測到有效垃圾目標，維持常規巡檢即可。",
+        }
+
+    # 1. 判斷拍攝距離模式（依單一物件最長邊佔畫面的中位數比例）
+    side_ratios = [
+        max((r["bbox"][2] - r["bbox"][0]) / img_w, (r["bbox"][3] - r["bbox"][1]) / img_h)
+        for r in valid
+    ]
+    median_side = float(np.median(side_ratios))
+    if median_side >= 0.22:
+        distance_mode, distance_label = "closeup", "近拍特寫"
+    elif median_side >= 0.12:
+        distance_mode, distance_label = "mid", "中距平拍"
+    else:
+        distance_mode, distance_label = "aerial", "空拍遠距"
+
+    # 2. 材質危害加權與種類統計
+    weighted_score = sum(CLASS_WEIGHTS.get(r["class"], 1.0) for r in valid)
+    distinct_classes = len(set(r["class"] for r in valid))
+    high_risk_count = sum(1 for r in valid if r["class"] in ("plastic bag", "glass bottle"))
+    diversity_bonus = 1.0 if (distinct_classes >= 3 and total_count >= 4) else 0.0
+
+    # 3. 不重複聯集面積佔比與 4x3 空間網格聚集度
+    mask_size = 200
+    mask = np.zeros((mask_size, mask_size), dtype=bool)
+    grid_counts = [[0] * grid_cols for _ in range(grid_rows)]
+
+    for r in valid:
+        x1, y1, x2, y2 = r["bbox"]
+        mx1 = max(0, min(mask_size - 1, int(x1 / img_w * mask_size)))
+        mx2 = max(mx1 + 1, min(mask_size, int(np.ceil(x2 / img_w * mask_size))))
+        my1 = max(0, min(mask_size - 1, int(y1 / img_h * mask_size)))
+        my2 = max(my1 + 1, min(mask_size, int(np.ceil(y2 / img_h * mask_size))))
+        mask[my1:my2, mx1:mx2] = True
+
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        col = min(grid_cols - 1, max(0, int(cx / img_w * grid_cols)))
+        row = min(grid_rows - 1, max(0, int(cy / img_h * grid_rows)))
+        grid_counts[row][col] += 1
+
+    area_ratio_pct = float(mask.mean()) * 100.0
+    hotspots = []
+    max_cell_count = 0
+    for r_idx in range(grid_rows):
+        for c_idx in range(grid_cols):
+            cnt = grid_counts[r_idx][c_idx]
+            if cnt > max_cell_count:
+                max_cell_count = cnt
+            if cnt >= 3:
+                hotspots.append({"row": r_idx, "col": c_idx, "count": cnt})
+
+    # 4. 依拍攝模式套用不同面積與聚集加權
+    if distance_mode == "closeup":
+        # 近拍不採計面積與聚集，避免單一近物佔滿畫面造成誤判
+        area_score = 0.0
+        cluster_bonus = 0.0
+    elif distance_mode == "mid":
+        area_score = min(area_ratio_pct * 0.15, 2.0) if total_count >= 3 else 0.0
+        cluster_bonus = min((max_cell_count - 2) * 1.0, 3.0) if max_cell_count >= 4 else 0.0
+    else:
+        area_score = min(area_ratio_pct * 1.2, 6.0) if total_count >= 3 else 0.0
+        cluster_bonus = min((max_cell_count - 2) * 1.5, 6.0) if max_cell_count >= 3 else 0.0
+
+    priority_score = round(weighted_score + area_score + cluster_bonus + diversity_bonus, 2)
+
+    # 5. 依距離模式與數量保護判定優先等級
+    if distance_mode == "closeup":
+        if total_count >= 7 and priority_score >= 10.0:
+            level, label, color = "P1", "高優先", "red"
+            rec = f"近拍範圍內聚集 {total_count} 件垃圾（含 {high_risk_count} 件高危品項），建議立即清理。"
+        elif total_count >= 3 and priority_score >= 5.0:
+            level, label, color = "P2", "中優先", "yellow"
+            rec = f"近拍偵測到 {total_count} 件垃圾（{distinct_classes} 類），建議列入清理排程。"
+        else:
+            level, label, color = "P3", "低優先", "green"
+            rec = f"近拍僅見零星 {total_count} 件垃圾（已排除近距面積誤差），順手清理即可。"
+    elif distance_mode == "mid":
+        if total_count >= 6 and priority_score >= 11.0:
+            level, label, color = "P1", "高優先", "red"
+            rec = f"中距視野含 {total_count} 件垃圾且分布密集，建議優先派員處理。"
+        elif total_count >= 3 and priority_score >= 5.0:
+            level, label, color = "P2", "中優先", "yellow"
+            rec = f"具一定污染量（{total_count} 件 / {distinct_classes} 類），建議列入定期清理。"
+        else:
+            level, label, color = "P3", "低優先", "green"
+            rec = "屬零星散落垃圾，維持常規巡檢即可。"
+    else:
+        if priority_score >= 12.0 or max_cell_count >= 5:
+            level, label, color = "P1", "高優先", "red"
+            rec = "空拍區域垃圾量大或形成明顯堆疊熱區，建議優先派遣人力與清運車輛處理。"
+        elif priority_score >= 5.0 or max_cell_count >= 3:
+            level, label, color = "P2", "中優先", "yellow"
+            rec = "空拍區域具一定污染量或局部聚集，建議列入近期清理排程。"
+        else:
+            level, label, color = "P3", "低優先", "green"
+            rec = "空拍區域僅有零星散落垃圾，維持常規巡檢即可。"
+
+    return {
+        "eval_threshold": eval_threshold,
+        "distance_mode": distance_mode,
+        "distance_label": distance_label,
+        "median_side_pct": round(median_side * 100.0, 1),
+        "valid_count": total_count,
+        "distinct_classes": distinct_classes,
+        "high_risk_count": high_risk_count,
+        "weighted_score": round(weighted_score, 2),
+        "area_ratio_pct": round(area_ratio_pct, 2),
+        "cluster_bonus": round(cluster_bonus, 2),
+        "diversity_bonus": round(diversity_bonus, 2),
+        "max_cell_count": max_cell_count,
+        "hotspots": hotspots,
+        "grid_counts": grid_counts,
+        "priority_score": priority_score,
+        "priority_level": level,
+        "priority_label": label,
+        "color": color,
+        "recommendation": rec,
+    }
 
 
 def get_label(cls_id: int) -> str:
@@ -75,7 +284,7 @@ def predict_sliced(
     ios_thresh: float = 0.55,
     edge_iou: float = 0.15,
     edge_ios: float = 0.30,
-    min_side_ratio: float = 0.014,  # 4K 圖約 54 px，過濾碎石／極小反光點；若飛更高可調小到 0.010
+    min_side_ratio: float = 0.014,
 ):
     w, h = image.size
     min_side_px = max(w, h) * min_side_ratio
@@ -119,7 +328,7 @@ def predict_sliced(
     merged_cls = np.concatenate(all_cls)
     merged_edge = np.array(all_is_edge, dtype=bool)
 
-    # 先濾除極小碎點誤報（不影響正常瓶罐）
+    # 濾除極小碎點誤報
     bw = merged_boxes[:, 2] - merged_boxes[:, 0]
     bh = merged_boxes[:, 3] - merged_boxes[:, 1]
     valid_size = np.maximum(bw, bh) >= min_side_px
@@ -147,12 +356,10 @@ def predict_sliced(
             kb = merged_boxes[k]
             same_cls = merged_cls[i] == merged_cls[k]
 
-            # 計算實際重疊
             ix1, iy1 = max(b[0], kb[0]), max(b[1], kb[1])
             ix2, iy2 = min(b[2], kb[2]), min(b[3], kb[3])
             inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
 
-            # 同類別且其中一個是切邊框時，外擴 12px 檢查是否為同一物體被切成兩半
             if inter <= 0 and same_cls and (merged_edge[i] or merged_edge[k]):
                 pad = 12.0
                 if not (b[2] + pad < kb[0] or b[0] - pad > kb[2] or b[3] + pad < kb[1] or b[1] - pad > kb[3]):
@@ -194,7 +401,6 @@ def smart_infer(image: Image.Image, threshold: float = 0.50):
     w, h = image.size
     full_det = model.predict(image, threshold=threshold).with_nms(threshold=0.5, class_agnostic=True)
 
-    # 大圖 (>=1200px) 且物體偏小 (中位數邊長佔比 < 12%) 或全圖未抓到目標時，自動啟用切片
     if len(full_det) > 0:
         bw = (full_det.xyxy[:, 2] - full_det.xyxy[:, 0]) / w
         bh = (full_det.xyxy[:, 3] - full_det.xyxy[:, 1]) / h
@@ -220,6 +426,7 @@ def health_check():
         "model": f"RFDETRMedium-v10 ({os.path.basename(MODEL_PATH)})",
         "device": device,
         "classes": CLASS_NAMES,
+        "features": ["slicing", "exif_gps", "density_priority"],
     }
 
 
@@ -227,10 +434,29 @@ def health_check():
 async def predict(
     file: UploadFile = File(...),
     threshold: float = Form(0.50),
+    priority_threshold: float = Form(0.50),
+    lat: Optional[float] = Form(None),
+    lng: Optional[float] = Form(None),
+    alt: Optional[float] = Form(None),
+    gps_source: Optional[str] = Form(None),
 ):
     image_bytes = await file.read()
-    # 自動修正手機直拍照片的 EXIF 旋轉方向
-    image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
+    raw_image = Image.open(io.BytesIO(image_bytes))
+
+    # 1. 優先採用前端傳入的定位（EXIF / 手機 GPS / 地圖手動點選），否則嘗試從後端讀照片 EXIF
+    if lat is not None and lng is not None:
+        location = {
+            "has_gps": True,
+            "lat": round(float(lat), 6),
+            "lng": round(float(lng), 6),
+            "alt": round(float(alt), 2) if alt is not None else None,
+            "source": gps_source or "client",
+        }
+    else:
+        location = extract_exif_gps(raw_image)
+
+    # 2. 自動修正手機直拍照片的 EXIF 旋轉方向並推論
+    image = ImageOps.exif_transpose(raw_image).convert("RGB")
     w, h = image.size
 
     print(f"\n📸 收到圖片：{file.filename} ({w}x{h}) | threshold={threshold}")
@@ -251,20 +477,32 @@ async def predict(
                 "bbox_norm": [x1 / w, y1 / h, x2 / w, y2 / h],
             })
 
-    print(f"✅ 辨識完成（模式：{infer_mode}），共偵測 {len(results)} 件")
+    # 3. 計算垃圾密集度與優先處理等級
+    eval_th = max(float(threshold), float(priority_threshold))
+    density_analysis = analyze_density_and_priority(results, w, h, eval_threshold=eval_th)
+
+    gps_log = f"({location['lat']}, {location['lng']}) [{location['source']}]" if location["has_gps"] else "無座標"
+    print(
+        f"✅ 辨識完成（模式：{infer_mode}）| 偵測 {len(results)} 件 | "
+        f"優先度：{density_analysis['priority_level']} {density_analysis['priority_label']} "
+        f"({density_analysis['priority_score']}分, 面積 {density_analysis['area_ratio_pct']}%) | 定位：{gps_log}"
+    )
+
     return {
         "image_size": {"width": w, "height": h},
         "mode": infer_mode,
         "count": len(results),
         "detections": results,
+        "location": location,
+        "density_analysis": density_analysis,
     }
 
 
 if __name__ == "__main__":
     subprocess.Popen(
-    ["ngrok", "http", f"--url={NGROK_DOMAIN}", str(PORT)],
-    creationflags=subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0,
-)
+        ["ngrok", "http", f"--url={NGROK_DOMAIN}", str(PORT)],
+        creationflags=subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0,
+    )
     print(f"\n🚀 本機伺服器已上線：{NGROK_DOMAIN}")
     print("💡 只要不關掉這個視窗，手機跟網頁就能一直連線使用！\n")
 
